@@ -74,6 +74,7 @@ enum DogTalk {
         static let resize = "Cocker is rebuilding his kennel"
         static let cleaning = "Cocker is tidying up"
         static let installAll = "Cocker is doing his rounds"
+        static let tidyingDesktop = "Cocker is tidying up after Docker Desktop"
 
         /// Clés à format : le nom de l'outil est un argument, pas un morceau
         /// de la clé — sinon chaque outil produirait une traduction distincte.

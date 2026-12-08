@@ -7,6 +7,9 @@ import SwiftUI
 /// binding, ce qui donne le même accrochage sans le bruit visuel.
 struct ResourceControls: View {
     @Binding var resources: VMResources
+    /// Taille du disque actuel quand la VM existe : colima refuse de le réduire,
+    /// le curseur ne doit pas le proposer.
+    var minimumDiskGiB: Int = Preferences.minimumDiskGiB
 
     static let diskCaveat = LocalizedStringKey(
         "Disk can only grow: colima refuses to shrink one on an existing VM."
@@ -41,18 +44,23 @@ struct ResourceControls: View {
                 label: "Disk",
                 value: Binding(
                     get: { Double(resources.diskGiB) },
-                    set: { resources.diskGiB = Int(($0 / 10).rounded()) * 10 }
+                    // L'arrondi à la dizaine pourrait passer sous un disque
+                    // actuel de 205 Gio : on borne après avoir arrondi.
+                    set: { resources.diskGiB = max(minimumDiskGiB, Int(($0 / 10).rounded()) * 10) }
                 ),
                 // La borne haute suit l'espace libre du Mac, et la basse la
                 // taille déjà allouée : colima refuse de réduire un disque.
-                range: Double(
-                    Preferences.minimumDiskGiB)...Double(
-                        max(Preferences.maxDiskGiB, resources.diskGiB)
-                    ),
-                display:
-                    "\(resources.diskGiB) / \(max(Preferences.maxDiskGiB, resources.diskGiB)) GiB"
+                range: Double(minimumDiskGiB)...Double(maximumDiskGiB),
+                display: "\(resources.diskGiB) / \(maximumDiskGiB) GiB"
             )
         }
+    }
+
+    /// Jamais sous le disque actuel ni sous la valeur choisie, et toujours un
+    /// peu au-dessus du minimum : un curseur dont les deux bornes se confondent
+    /// ne se déplace plus.
+    private var maximumDiskGiB: Int {
+        max(Preferences.maxDiskGiB, resources.diskGiB, minimumDiskGiB + 10)
     }
 
     private func slider(

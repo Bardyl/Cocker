@@ -53,15 +53,66 @@ le binaire est là. Cocker détecte l'écart (`Tool.needsLinking`) et le répare
 par un lien symbolique dans `~/.docker/cli-plugins` — un lien et pas une copie,
 pour que `brew upgrade` suffise ensuite.
 
-## Ressources voulues contre ressources appliquées
+## La VM fait foi
 
-`Preferences.desiredResources` est ce que l'utilisateur règle ;
-`VMStatus.resources` est ce que colima applique vraiment. L'écart entre les
-deux est la seule raison d'être du bouton « Appliquer », qui impose un cycle
-stop/start — et donc l'arrêt des conteneurs. C'est pour ça que l'interface le
-dit avant le clic plutôt qu'après.
+`Preferences.desiredResources` et `Preferences.desiredOptions` sont ce que
+l'utilisateur règle ; `VMStatus` est ce que colima applique vraiment. Les
+ressources viennent de `colima list --json`, les réglages que `list` ne donne
+pas (Rosetta, agent SSH, transfert de ports, type de VM, partage de fichiers)
+de `~/.colima/<profil>/colima.yaml`, lu par un analyseur de clés de premier
+niveau (`ColimaConfig`) plutôt que par une dépendance YAML.
+
+Trois règles en découlent :
+
+**Un démarrage ne passe aucune ressource.** `colima start` sur une VM
+existante reprend sa configuration. Lui repasser les préférences de Cocker
+écrasait des réglages faits ailleurs (en ligne de commande, par exemple) et
+échouait carrément quand le disque demandé était plus petit que l'actuel.
+Seule la création (`createArguments`) et « Appliquer » (`applyArguments`)
+passent des ressources et des réglages.
+
+**Au premier sondage d'une VM existante, Cocker adopte ses réglages.** Les
+préférences s'alignent sur la VM ; il n'y a alors aucun écart, donc pas de
+bouton « Appliquer » fantôme. L'adoption est refaite après une création et
+après chaque application.
+
+**Appliquer passe tous les réglages explicitement, faux compris.** Un drapeau
+absent laisse colima garder l'ancienne valeur : décocher une case ne ferait
+rien. Rosetta n'est jamais demandé à une VM qemu, et le type de VM ne se change
+pas après création.
+
+L'écart entre voulu et appliqué est la seule raison d'être du bouton
+« Appliquer », qui impose un cycle stop/start — et donc l'arrêt des conteneurs.
+C'est pour ça que l'interface le dit avant le clic plutôt qu'après.
 
 Le disque ne peut qu'augmenter : colima refuse de réduire un disque existant.
+Le curseur commence donc à la taille actuelle, et `Colima.apply` refuse une
+réduction avant d'arrêter la VM.
+
+## Les arrêts inattendus et le réveil
+
+Une transition « en marche → arrêtée » que Cocker n'a pas demandée est
+signalée : bandeau dans le panneau, ligne de journal, et notification système
+si l'utilisateur ne l'a pas coupée. `UNUserNotificationCenter` plante hors d'un
+bundle `.app` ; `Notifier` ne fait rien dans ce cas (`swift run`).
+
+Au réveil de la machine, l'état d'avant la veille est périmé. Cocker attend
+5 s que le réseau et l'hyperviseur reviennent, puis force un sondage de la VM.
+
+## Le bilan après Docker Desktop
+
+Docker Desktop laisse des traces qui cassent docker sous colima sans message
+clair : `credsStore: desktop` dans `~/.docker/config.json` (chaque `pull`
+échoue), un contexte docker qui pointe vers sa socket, des liens dans
+`/usr/local/bin` vers une app désinstallée ou qui masquent le docker de
+Homebrew, et `/var/run/docker.sock` qui vise sa socket.
+
+`Checkup` les repère. Ce qui se répare sans droits administrateur (assistant
+d'identifiants, contexte) a un bouton ; le fichier de configuration est
+sauvegardé avant d'être réécrit. Ce qui demande `sudo` ne se répare pas depuis
+l'app : la commande exacte est affichée, avec un bouton pour la copier. Même
+règle que pour Homebrew — une app sans terminal ne réclame pas le mot de passe
+administrateur.
 
 ## Le rythme de sondage
 

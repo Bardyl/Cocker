@@ -8,20 +8,37 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppState.self) private var state
 
+    /// Persisté pour que le panneau puisse ouvrir les réglages sur un onglet
+    /// précis : la scène `Settings` ne prend pas de paramètre.
+    @AppStorage(SettingsTab.storageKey) private var selection: SettingsTab = .resources
+
     var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             ResourcesTab()
                 .tabItem { Label("Resources", systemImage: "gauge.with.dots.needle.50percent") }
+                .tag(SettingsTab.resources)
 
             GeneralTab()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
 
             MaintenanceTab()
                 .tabItem { Label("Housekeeping", systemImage: "sparkles") }
+                .tag(SettingsTab.maintenance)
+
+            CheckupTab()
+                .tabItem { Label("Checkup", systemImage: "stethoscope") }
+                .tag(SettingsTab.checkup)
         }
-        .frame(width: 520, height: 460)
+        .frame(width: 520, height: 520)
         .environment(state)
     }
+}
+
+enum SettingsTab: String {
+    case resources, general, maintenance, checkup
+
+    static let storageKey = "ui.settingsTab"
 }
 
 // MARK: - Ressources
@@ -34,7 +51,10 @@ private struct ResourcesTab: View {
 
         Form {
             Section {
-                ResourceControls(resources: $preferences.desiredResources)
+                ResourceControls(
+                    resources: $preferences.desiredResources,
+                    minimumDiskGiB: state.minimumDiskGiB
+                )
             } header: {
                 Text("What the virtual machine takes from your Mac")
             } footer: {
@@ -44,11 +64,45 @@ private struct ResourcesTab: View {
             }
 
             Section {
-                Toggle("x86 emulation through Rosetta", isOn: $preferences.useRosetta)
+                Toggle("x86 emulation through Rosetta", isOn: $preferences.desiredOptions.rosetta)
+                    .disabled(!supportsRosetta)
             } footer: {
-                Text("Speeds up amd64 images considerably on Apple Silicon.")
+                Text(
+                    supportsRosetta
+                        ? "Speeds up amd64 images considerably on Apple Silicon."
+                        : "Rosetta needs a vz VM, and colima cannot change the type of an existing one."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Section {
+                DisclosureGroup("Advanced", isExpanded: $showsAdvanced) {
+                    Toggle(
+                        "Forward the SSH agent",
+                        isOn: $preferences.desiredOptions.sshAgent
+                    )
+                    Text(
+                        "For containers that run git or ssh with your keys. Mount \(VMOptions.sshAgentSocket) and point SSH_AUTH_SOCK to it."
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Picker("Port forwarding", selection: $preferences.desiredOptions.portForwarder)
+                    {
+                        ForEach(PortForwarder.allCases) { forwarder in
+                            Text(key: forwarder.label).tag(forwarder)
+                        }
+                    }
+                    Text(
+                        "gRPC is faster and also listens on IPv6 (::1), which spares macOS a slow lookup for .local names. colima still flags it as experimental."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section {
@@ -63,6 +117,10 @@ private struct ResourcesTab: View {
         }
         .formStyle(.grouped)
     }
+
+    @State private var showsAdvanced = false
+
+    private var supportsRosetta: Bool { state.vm.config?.supportsRosetta ?? true }
 
     private var appliedSummary: LocalizedStringKey {
         switch state.vm.state {
@@ -87,7 +145,7 @@ private struct ResourcesTab: View {
 
             HStack {
                 Button("Discard the changes") {
-                    state.preferences.adopt(state.vm.resources)
+                    state.preferences.adopt(state.vm)
                 }
                 .disabled(state.isBusy)
 
@@ -129,6 +187,21 @@ private struct GeneralTab: View {
             }
 
             Section {
+                Toggle(
+                    "Tell me when Docker stops on its own",
+                    isOn: $preferences.notifiesUnexpectedStop
+                )
+            } header: {
+                Text("Notifications")
+            } footer: {
+                Text(
+                    "A VM can die while the Mac sleeps. Without a notice, you find out at the first docker command that fails."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Section {
                 Picker("Language", selection: $preferences.language) {
                     ForEach(AppLanguage.allCases) { language in
                         Text(key: language.label).tag(language)
@@ -160,6 +233,8 @@ private struct GeneralTab: View {
                 InfoRow(label: "State", value: state.vm.state.label)
                 InfoRow(label: "Architecture", value: state.vm.architecture ?? "—")
                 InfoRow(label: "Engine", value: state.vm.runtime ?? "—")
+                InfoRow(label: "VM type", value: state.vm.config?.vmType ?? "—")
+                InfoRow(label: "File sharing", value: state.vm.config?.mountType ?? "—")
                 InfoRow(label: "Docker socket", value: shortSocketPath)
             }
 
@@ -273,6 +348,97 @@ private struct MaintenanceTab: View {
                 pruneVolumes
                     ? "Unused images, stopped containers, networks and volumes will be deleted. This cannot be undone."
                     : "Unused images, stopped containers and networks will be deleted.")
+        }
+    }
+}
+
+// MARK: - Bilan
+
+/// Ce que Docker Desktop a laissé derrière lui.
+private struct CheckupTab: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        Form {
+            if state.findings.isEmpty {
+                Section {
+                    Label(
+                        "Nothing left over from Docker Desktop.",
+                        systemImage: "checkmark.seal"
+                    )
+                    .foregroundStyle(.secondary)
+                } footer: {
+                    Text(
+                        "Cocker checks the docker credentials helper, the active context, the commands in /usr/local/bin and /var/run/docker.sock."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(state.findings) { finding in
+                    Section {
+                        FindingRow(finding: finding)
+                    }
+                }
+            }
+
+            Section {
+                HStack {
+                    if state.isBusy { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("Check again") {
+                        Task { await state.refreshFindings() }
+                    }
+                    .disabled(state.isBusy)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await state.refreshFindings() }
+    }
+}
+
+private struct FindingRow: View {
+    @Environment(AppState.self) private var state
+    var finding: Checkup.Finding
+
+    @State private var hasCopied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(key: finding.title)
+                .font(.callout.weight(.semibold))
+            Text(key: finding.detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let command = finding.manualCommand {
+                Text(verbatim: command)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+
+                HStack {
+                    Spacer()
+                    Button(hasCopied ? "Copied" : "Copy the command") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                        hasCopied = true
+                    }
+                }
+            } else {
+                HStack {
+                    Spacer()
+                    Button("Fix it") {
+                        Task { await state.fix(finding) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.isBusy)
+                }
+            }
         }
     }
 }

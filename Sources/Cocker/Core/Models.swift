@@ -92,6 +92,15 @@ enum VMState: Equatable, Sendable {
 
     var isBusy: Bool { self == .starting || self == .stopping }
     var isUsable: Bool { self == .running }
+
+    /// La VM existe : ses ressources et ses réglages sont fixés, on ne les
+    /// change plus qu'en connaissance de cause.
+    var exists: Bool {
+        switch self {
+        case .stopped, .starting, .running, .stopping: true
+        case .unknown, .missing, .notCreated: false
+        }
+    }
 }
 
 /// Ressources allouées à la VM. Ce sont les valeurs que l'utilisateur pilote.
@@ -110,6 +119,8 @@ struct VMStatus: Equatable, Sendable {
     var runtime: String?
     var architecture: String?
     var dockerSocket: String?
+    /// Réglages lus dans `colima.yaml`. `nil` tant que la VM n'existe pas.
+    var config: VMConfig?
 
     static let unknown = VMStatus()
 }

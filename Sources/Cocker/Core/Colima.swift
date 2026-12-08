@@ -28,7 +28,11 @@ enum Colima {
         guard let listed = try? await Shell.run(colima, ["list", "--json"]), listed.isSuccess else {
             return VMStatus(state: .notCreated)
         }
-        return parseList(from: listed.stdout) ?? VMStatus(state: .notCreated)
+        var status = parseList(from: listed.stdout) ?? VMStatus(state: .notCreated)
+        // Lecture d'un petit fichier local : rien à voir avec le coût d'un
+        // processus, on peut se l'offrir à chaque sondage.
+        if status.state.exists { status.config = ColimaConfig.read() }
+        return status
     }
 
     /// Sortie de `colima list --json` : une ligne JSON par profil, présente
@@ -46,31 +50,23 @@ enum Colima {
 
     // MARK: - Cycle de vie
 
-    /// Démarre la VM avec les ressources demandées.
-    ///
-    /// `colima start` est idempotent : sur une VM déjà créée il applique les
-    /// nouveaux paramètres, ce qui sert aussi de « redimensionnement ».
-    static func start(
+    /// Crée la VM avec les ressources et les réglages voulus.
+    static func create(
         resources: VMResources,
-        useRosetta: Bool,
+        options: VMOptions,
         onOutput: @escaping @Sendable (String) -> Void
     ) async throws {
-        let colima = try binary()
-        var arguments = [
-            "start",
-            "--profile", profile,
-            "-c", String(resources.cpus),
-            "-m", formatMemory(resources.memoryGiB),
-            "-d", String(resources.diskGiB),
-            "--runtime", "docker",
-            "--activate",
-        ]
-        if useRosetta {
-            arguments += ["--vm-type", "vz", "--vz-rosetta"]
-        }
+        try await run(createArguments(resources: resources, options: options), onOutput: onOutput)
+    }
 
-        onOutput("$ colima " + arguments.joined(separator: " "))
-        try await Shell.runOrThrow(colima, arguments, onOutput: onOutput)
+    /// Réveille une VM existante telle qu'elle est.
+    ///
+    /// Aucune ressource ni aucun réglage n'est passé : colima les reprend dans
+    /// sa configuration. Les repasser imposerait ceux de Cocker à une VM
+    /// peut-être réglée ailleurs — et un disque plus petit que l'actuel ferait
+    /// échouer le démarrage.
+    static func start(onOutput: @escaping @Sendable (String) -> Void) async throws {
+        try await run(startArguments(), onOutput: onOutput)
     }
 
     static func stop(onOutput: @escaping @Sendable (String) -> Void = { _ in }) async throws {
@@ -79,13 +75,87 @@ enum Colima {
         try await Shell.runOrThrow(colima, ["stop", "--profile", profile], onOutput: onOutput)
     }
 
-    static func restart(
+    /// Applique de nouvelles ressources et de nouveaux réglages : colima exige
+    /// un cycle complet, et les enregistre dans sa configuration au passage.
+    static func apply(
         resources: VMResources,
-        useRosetta: Bool,
+        options: VMOptions,
+        current: VMStatus,
         onOutput: @escaping @Sendable (String) -> Void
     ) async throws {
+        // Vérifié avant l'arrêt : échouer après aurait laissé la VM éteinte.
+        if resources.diskGiB < current.resources.diskGiB {
+            throw Shell.Failure(
+                command: "colima start",
+                message: "The disk can only grow: it is \(current.resources.diskGiB) GiB, "
+                    + "\(resources.diskGiB) GiB was asked."
+            )
+        }
+        let arguments = applyArguments(
+            resources: resources,
+            options: options,
+            config: current.config
+        )
         try await stop(onOutput: onOutput)
-        try await start(resources: resources, useRosetta: useRosetta, onOutput: onOutput)
+        try await run(arguments, onOutput: onOutput)
+    }
+
+    private static func run(
+        _ arguments: [String],
+        onOutput: @escaping @Sendable (String) -> Void
+    ) async throws {
+        let colima = try binary()
+        onOutput("$ colima " + arguments.joined(separator: " "))
+        try await Shell.runOrThrow(colima, arguments, onOutput: onOutput)
+    }
+
+    // MARK: - Arguments
+    //
+    // Séparés de l'exécution pour être testés : c'est ici qu'une option de
+    // trop impose un réglage que personne n'a demandé.
+
+    static func createArguments(resources: VMResources, options: VMOptions) -> [String] {
+        var arguments = ["start", "--profile", profile, "--runtime", "docker", "--activate"]
+        arguments += resourceArguments(resources)
+        // Le type de VM ne se choisit qu'ici : colima refuse d'en changer
+        // ensuite. `vz` est le seul qui porte Rosetta.
+        if options.rosetta { arguments += ["--vm-type", "vz"] }
+        arguments += optionArguments(options, allowRosetta: true)
+        return arguments
+    }
+
+    static func startArguments() -> [String] {
+        ["start", "--profile", profile, "--activate"]
+    }
+
+    static func applyArguments(
+        resources: VMResources,
+        options: VMOptions,
+        config: VMConfig?
+    ) -> [String] {
+        var arguments = ["start", "--profile", profile, "--activate"]
+        arguments += resourceArguments(resources)
+        arguments += optionArguments(options, allowRosetta: config?.supportsRosetta ?? true)
+        return arguments
+    }
+
+    private static func resourceArguments(_ resources: VMResources) -> [String] {
+        [
+            "--cpus", String(resources.cpus),
+            "--memory", formatMemory(resources.memoryGiB),
+            "--disk", String(resources.diskGiB),
+        ]
+    }
+
+    /// Valeurs explicites, `=false` compris : un drapeau absent laisserait
+    /// colima garder l'ancien réglage, et décocher une case ne ferait rien.
+    private static func optionArguments(_ options: VMOptions, allowRosetta: Bool) -> [String] {
+        var arguments = [
+            "--ssh-agent=\(options.sshAgent)",
+            "--port-forwarder", options.portForwarder.rawValue,
+        ]
+        if allowRosetta { arguments.append("--vz-rosetta=\(options.rosetta)") }
+        return arguments
     }
 
     /// colima veut un entier quand la valeur est ronde, sinon un décimal.

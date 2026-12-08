@@ -215,3 +215,43 @@
 "Logs" = "Logs";
 "He's already up, carry on" = "Il est déjà debout, on continue";
 "of %lld GiB" = "sur %lld Gio";
+
+/* --- Réglages avancés de la VM --- */
+"Advanced" = "Avancé";
+"Forward the SSH agent" = "Relayer l'agent SSH";
+"For containers that run git or ssh with your keys. Mount %@ and point SSH_AUTH_SOCK to it." = "Pour les conteneurs qui lancent git ou ssh avec tes clés. Monte %@ et fais pointer SSH_AUTH_SOCK dessus.";
+"Port forwarding" = "Transfert des ports";
+"SSH (default)" = "SSH (par défaut)";
+"gRPC (experimental)" = "gRPC (expérimental)";
+"gRPC is faster and also listens on IPv6 (::1), which spares macOS a slow lookup for .local names. colima still flags it as experimental." = "gRPC est plus rapide et écoute aussi en IPv6 (::1), ce qui évite à macOS une résolution lente des noms en .local. colima le dit encore expérimental.";
+"Rosetta needs a vz VM, and colima cannot change the type of an existing one." = "Rosetta exige une VM vz, et colima ne sait pas changer le type d'une VM existante.";
+"VM type" = "Type de VM";
+"File sharing" = "Partage de fichiers";
+
+/* --- Arrêt inattendu --- */
+"Notifications" = "Notifications";
+"Tell me when Docker stops on its own" = "Me prévenir quand Docker s'arrête tout seul";
+"A VM can die while the Mac sleeps. Without a notice, you find out at the first docker command that fails." = "Une VM peut mourir pendant la veille du Mac. Sans alerte, on s'en rend compte au premier docker qui échoue.";
+"Docker has stopped" = "Docker s'est arrêté";
+"The colima VM stopped without going through Cocker. Open Cocker to start it again." = "La VM colima s'est arrêtée sans passer par Cocker. Ouvre Cocker pour la relancer.";
+"Docker stopped without going through Cocker, maybe while the Mac was asleep. Wake Cocker up to start it again." = "Docker s'est arrêté sans passer par Cocker, peut-être pendant la veille du Mac. Réveille Cocker pour le relancer.";
+"The VM stopped without going through Cocker." = "La VM s'est arrêtée sans passer par Cocker.";
+
+/* --- Bilan après Docker Desktop --- */
+"Checkup" = "Bilan";
+"Docker Desktop left a few things behind" = "Docker Desktop a laissé quelques traces";
+"Cocker is tidying up after Docker Desktop" = "Cocker range derrière Docker Desktop";
+"Nothing left over from Docker Desktop." = "Docker Desktop n'a rien laissé derrière lui.";
+"Cocker checks the docker credentials helper, the active context, the commands in /usr/local/bin and /var/run/docker.sock." = "Cocker vérifie l'assistant d'identifiants de docker, le contexte actif, les commandes de /usr/local/bin et /var/run/docker.sock.";
+"Check again" = "Revérifier";
+"Fix it" = "Corriger";
+"Copy the command" = "Copier la commande";
+"Copied" = "Copié";
+"Logins are stored with Docker Desktop's helper" = "Les identifiants passent par l'assistant de Docker Desktop";
+"docker login and pulling private images fail once Docker Desktop is gone. Cocker switches to the macOS keychain; previous logins are not carried over, run docker login again." = "docker login et le téléchargement d'images privées échouent une fois Docker Desktop parti. Cocker passe au trousseau macOS ; les connexions existantes ne suivent pas, refais docker login.";
+"Your terminal talks to another Docker engine" = "Ton terminal parle à un autre moteur Docker";
+"The active docker context is not colima: docker commands typed in a terminal do not reach the VM Cocker runs." = "Le contexte docker actif n'est pas colima : les commandes docker tapées dans un terminal n'atteignent pas la VM que Cocker fait tourner.";
+"Docker Desktop's commands come first in your terminal" = "Les commandes de Docker Desktop passent en premier dans ton terminal";
+"Links left in /usr/local/bin take precedence over the Homebrew commands, and stop working once Docker Desktop is removed. Removing them needs your administrator password." = "Des liens restés dans /usr/local/bin passent devant les commandes de Homebrew, et cessent de marcher une fois Docker Desktop supprimé. Les retirer demande ton mot de passe administrateur.";
+"/var/run/docker.sock does not point to colima" = "/var/run/docker.sock ne pointe pas vers colima";
+"Some tools only look there (Testcontainers, some IDEs). Pointing it to colima needs your administrator password, and macOS may clear it at restart." = "Certains outils ne regardent que là (Testcontainers, certains IDE). Le faire pointer vers colima demande ton mot de passe administrateur, et macOS peut l'effacer au redémarrage.";

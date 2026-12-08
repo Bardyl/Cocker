@@ -30,6 +30,13 @@ It lives in the menu bar and nowhere else. There is no Dock icon.
   one by one or a whole stack at a time. Published ports are clickable.
 - **Logs** in their own window, with an optional follow mode.
 - **Resources.** CPU, memory and disk allocated to the VM, changed from Settings.
+  Cocker reads what the VM actually runs with and never overrides it on start.
+- **VM options.** Rosetta for x86 images, SSH agent forwarding into containers,
+  and the faster gRPC port forwarder.
+- **Leftovers from Docker Desktop.** A checkup finds what Docker Desktop leaves
+  behind and breaks colima (credential helper, context, stray symlinks, the
+  system socket), fixes what it can and hands you the command for the rest.
+- **Tells you when Docker stops on its own**, with a notification you can turn off.
 - **Housekeeping.** Disk usage breakdown and a guarded `docker system prune`.
 
 The colima VM keeps running after you quit Cocker: `docker` still answers in your

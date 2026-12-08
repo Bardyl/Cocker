@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
@@ -33,6 +34,13 @@ final class AppState {
     }
 
     private(set) var runningOperation: Operation?
+
+    /// Moment où la VM s'est arrêtée sans que Cocker l'ait demandé. Remis à
+    /// `nil` dès qu'elle repart ou que l'utilisateur a pris note.
+    private(set) var unexpectedStopDate: Date?
+
+    /// Ce que Docker Desktop a laissé derrière lui. Voir `Checkup`.
+    private(set) var findings: [Checkup.Finding] = []
     private(set) var lastError: String?
     private(set) var log: [LogLine] = []
 
@@ -81,8 +89,21 @@ final class AppState {
 
     /// Les réglages diffèrent-ils de ce que la VM applique réellement ?
     var hasPendingResourceChange: Bool {
-        vm.state != .missing && vm.state != .notCreated
-            && vm.resources != preferences.desiredResources
+        guard vm.state.exists else { return false }
+        if vm.resources != preferences.desiredResources { return true }
+        guard let config = vm.config else { return false }
+
+        var desired = preferences.desiredOptions
+        // Rosetta est hors de portée d'une VM qemu : l'écart ne se résoudrait
+        // jamais, le bouton « Appliquer » resterait affiché pour rien.
+        if !config.supportsRosetta { desired.rosetta = config.options.rosetta }
+        return desired != config.options
+    }
+
+    /// Plus petit disque qu'on peut demander : colima refuse de réduire celui
+    /// d'une VM existante.
+    var minimumDiskGiB: Int {
+        vm.state.exists ? vm.resources.diskGiB : Preferences.minimumDiskGiB
     }
 
     var isBusy: Bool { runningOperation != nil }
@@ -95,9 +116,30 @@ final class AppState {
         self.preferences = preferences
     }
 
+    /// Faux tant que les réglages n'ont pas été alignés sur la VM réelle.
+    ///
+    /// Les réglages enregistrés datent peut-être d'une autre VM, ou la VM a été
+    /// modifiée en ligne de commande depuis : au premier regard, c'est la VM
+    /// qui a raison. Un écart qui n'aurait pas été appliqué avant de quitter
+    /// Cocker n'a pas de valeur à survivre au relancement — c'est même lui qui
+    /// faisait échouer le démarrage avec un disque plus petit que l'actuel.
+    private var hasAdoptedVMSettings = false
+
+    private var wakeObserver: NSObjectProtocol?
+
     /// Premier sondage, puis boucle de rafraîchissement.
     func start() {
         guard pollingTask == nil else { return }
+
+        // Une VM peut mourir pendant la veille du Mac. Sans ce signal, le
+        // panneau garderait « En marche » jusqu'au prochain sondage.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.handleWake() }
+        }
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -123,6 +165,18 @@ final class AppState {
     func stop() {
         pollingTask?.cancel()
         pollingTask = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        wakeObserver = nil
+    }
+
+    /// Au réveil, l'hyperviseur met quelques secondes à reprendre : un sondage
+    /// immédiat verrait encore l'ancien état.
+    private func handleWake() async {
+        try? await Task.sleep(for: .seconds(5))
+        lastVMProbe = nil
+        await refresh()
     }
 
     /// Vrai dès que la question « faut-il démarrer la VM ? » a été tranchée,
@@ -159,6 +213,13 @@ final class AppState {
     func refreshTools() async {
         tools = await Toolchain.probe()
         lastToolProbe = Date()
+        // Même rythme que les outils, pour la même raison : ce que Docker
+        // Desktop laisse derrière lui ne bouge pas tout seul.
+        await refreshFindings()
+    }
+
+    func refreshFindings() async {
+        findings = await Checkup.run(vmExists: vm.state.exists)
     }
 
     private func isStale(_ date: Date?, _ interval: TimeInterval) -> Bool {
@@ -182,8 +243,15 @@ final class AppState {
         // volontairement (« Démarrage… »). colima dirait encore « Arrêté »
         // pendant la minute que prend le réveil : le sondage attendra.
         if runningOperation == nil, isStale(lastVMProbe, Self.vmProbeInterval) {
+            let previous = vm.state
             vm = await Colima.status()
             lastVMProbe = Date()
+            noticeStateChange(from: previous)
+
+            if !hasAdoptedVMSettings, vm.state.exists {
+                preferences.adopt(vm)
+                hasAdoptedVMSettings = true
+            }
         }
 
         // Une VM à l'arrêt n'a pas de démon à interroger.
@@ -243,6 +311,37 @@ final class AppState {
         diskUsage = try? await Docker.diskUsage()
         memoryUsedBytes = try? await Docker.memoryUsage()
     }
+
+    /// Repère un arrêt que Cocker n'a pas provoqué.
+    ///
+    /// Les arrêts voulus passent par une opération qui pose d'abord l'état
+    /// « Arrêt… » : le sondage ne voit alors jamais « En marche » suivi
+    /// d'« Arrêté ». Ce qui reste, c'est une VM tuée pendant la veille, un
+    /// plantage, ou un `colima stop` tapé dans un terminal.
+    private func noticeStateChange(from previous: VMState) {
+        if vm.state.isUsable {
+            unexpectedStopDate = nil
+            return
+        }
+        guard previous == .running, vm.state == .stopped else { return }
+
+        unexpectedStopDate = Date()
+        appendLog("The VM stopped without going through Cocker.", isError: true)
+
+        guard preferences.notifiesUnexpectedStop else { return }
+        let locale = preferences.language.locale
+        Task {
+            await Notifier.post(
+                title: localized("Docker has stopped", locale),
+                body: localized(
+                    "The colima VM stopped without going through Cocker. Open Cocker to start it again.",
+                    locale
+                )
+            )
+        }
+    }
+
+    func acknowledgeUnexpectedStop() { unexpectedStopDate = nil }
 
     // MARK: - Journal
 
@@ -334,13 +433,20 @@ final class AppState {
     }
 
     func startVM() async {
+        unexpectedStopDate = nil
+        let isCreation = !vm.state.exists
         await perform(Operation(DogTalk.Operation.start)) {
             vm.state = .starting
-            try await Colima.start(
-                resources: preferences.desiredResources,
-                useRosetta: preferences.useRosetta,
-                onOutput: logCollector()
-            )
+            if isCreation {
+                try await Colima.create(
+                    resources: preferences.desiredResources,
+                    options: preferences.desiredOptions,
+                    onOutput: logCollector()
+                )
+                hasAdoptedVMSettings = false
+            } else {
+                try await Colima.start(onOutput: logCollector())
+            }
         }
     }
 
@@ -359,16 +465,33 @@ final class AppState {
         }
     }
 
-    /// Applique de nouvelles ressources : colima exige un cycle complet.
+    /// Applique de nouvelles ressources et de nouveaux réglages : colima exige
+    /// un cycle complet.
     func applyResources() async {
+        let current = vm
         await perform(Operation(DogTalk.Operation.resize)) {
             appendLog("Restarting the VM to apply the new resources.")
-            try await Colima.restart(
+            // Posé avant l'arrêt : sans lui, le sondage qui suit un échec à
+            // mi-parcours prendrait l'arrêt pour une panne.
+            vm.state = .stopping
+            try await Colima.apply(
                 resources: preferences.desiredResources,
-                useRosetta: preferences.useRosetta,
+                options: preferences.desiredOptions,
+                current: current,
                 onOutput: logCollector()
             )
+            // colima a réécrit sa configuration : on relit la vérité.
+            hasAdoptedVMSettings = false
         }
+    }
+
+    /// Corrige ce que Docker Desktop a laissé, quand Cocker en a le droit.
+    func fix(_ finding: Checkup.Finding) async {
+        guard finding.isAutomatic else { return }
+        await perform(Operation(DogTalk.Operation.tidyingDesktop)) {
+            try await Checkup.fix(finding, onOutput: logCollector())
+        }
+        await refreshFindings()
     }
 
     func install(_ kind: Tool.Kind) async {

@@ -15,6 +15,9 @@ final class Preferences {
         static let memory = "vm.memoryGiB"
         static let disk = "vm.diskGiB"
         static let rosetta = "vm.rosetta"
+        static let sshAgent = "vm.sshAgent"
+        static let portForwarder = "vm.portForwarder"
+        static let notifiesUnexpectedStop = "app.notifiesUnexpectedStop"
         static let startVMAtLaunch = "app.startVMAtLaunch"
         static let onboardingDone = "app.onboardingCompleted"
         static let showStoppedContainers = "ui.showStoppedContainers"
@@ -32,8 +35,19 @@ final class Preferences {
         }
     }
 
-    var useRosetta: Bool {
-        didSet { defaults.set(useRosetta, forKey: Key.rosetta) }
+    /// Réglages voulus au-delà des ressources. Même logique : l'écart avec
+    /// `VMStatus.config` déclenche le bouton « Appliquer ».
+    var desiredOptions: VMOptions {
+        didSet {
+            defaults.set(desiredOptions.rosetta, forKey: Key.rosetta)
+            defaults.set(desiredOptions.sshAgent, forKey: Key.sshAgent)
+            defaults.set(desiredOptions.portForwarder.rawValue, forKey: Key.portForwarder)
+        }
+    }
+
+    /// Prévient quand la VM s'arrête sans qu'on le lui ait demandé.
+    var notifiesUnexpectedStop: Bool {
+        didSet { defaults.set(notifiesUnexpectedStop, forKey: Key.notifiesUnexpectedStop) }
     }
 
     /// Démarre la VM dès que Cocker se lance — c'est ce qui rend `docker`
@@ -79,7 +93,14 @@ final class Preferences {
         let disk = defaults.object(forKey: Key.disk) as? Int ?? fallback.diskGiB
 
         self.desiredResources = VMResources(cpus: cpus, memoryGiB: memory, diskGiB: disk)
-        self.useRosetta = defaults.object(forKey: Key.rosetta) as? Bool ?? false
+        self.desiredOptions = VMOptions(
+            rosetta: defaults.object(forKey: Key.rosetta) as? Bool ?? false,
+            sshAgent: defaults.object(forKey: Key.sshAgent) as? Bool ?? false,
+            portForwarder: defaults.string(forKey: Key.portForwarder)
+                .flatMap(PortForwarder.init(rawValue:)) ?? .ssh
+        )
+        self.notifiesUnexpectedStop =
+            defaults.object(forKey: Key.notifiesUnexpectedStop) as? Bool ?? true
         self.startVMAtLaunch = defaults.object(forKey: Key.startVMAtLaunch) as? Bool ?? true
         self.onboardingCompleted = defaults.bool(forKey: Key.onboardingDone)
         self.showStoppedContainers =
@@ -91,8 +112,14 @@ final class Preferences {
 
     /// Aligne les préférences sur ce que la VM utilise déjà, pour ne pas
     /// proposer d'« appliquer » un changement que l'utilisateur n'a pas demandé.
-    func adopt(_ resources: VMResources) {
-        desiredResources = resources
+    ///
+    /// Les réglages ne sont adoptés que s'ils ont pu être lus : sans
+    /// `colima.yaml`, on ne sait rien d'eux et on garde ceux de l'utilisateur.
+    func adopt(_ status: VMStatus) {
+        if desiredResources != status.resources { desiredResources = status.resources }
+        if let options = status.config?.options, desiredOptions != options {
+            desiredOptions = options
+        }
     }
 
     /// Valeurs de départ raisonnables : la moitié de la machine, sans

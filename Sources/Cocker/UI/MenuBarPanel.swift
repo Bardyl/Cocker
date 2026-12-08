@@ -8,6 +8,7 @@ struct MenuBarPanel: View {
     @Environment(\.locale) private var locale
 
     @State private var collapsedGroups: Set<String> = []
+    @AppStorage(SettingsTab.storageKey) private var settingsTab: SettingsTab = .resources
 
     /// Le panneau garde toujours la même taille.
     ///
@@ -95,6 +96,32 @@ struct MenuBarPanel: View {
 
             if let error = state.lastError {
                 ErrorBanner(message: error) { state.dismissError() }
+            }
+
+            // Pendant un démarrage, l'alerte n'a plus d'objet : on est déjà
+            // en train d'y répondre.
+            if state.unexpectedStopDate != nil, !state.vm.state.isUsable, !state.isBusy {
+                ErrorBanner(
+                    message: localized(
+                        "Docker stopped without going through Cocker, maybe while the Mac was asleep. Wake Cocker up to start it again.",
+                        locale
+                    )
+                ) { state.acknowledgeUnexpectedStop() }
+            }
+
+            if !state.findings.isEmpty, !state.needsOnboarding {
+                HStack {
+                    Button {
+                        settingsTab = .checkup
+                        NSApplication.shared.activate(ignoringOtherApps: true)
+                        openSettings()
+                    } label: {
+                        Label("Docker Desktop left a few things behind", systemImage: "stethoscope")
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    Spacer()
+                }
             }
         }
         .padding(12)
