@@ -90,10 +90,10 @@ enum Shell {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 run.outputPipe.fileHandleForReading.readabilityHandler = { handle in
-                    run.stdout.append(handle.availableData, emitTo: onOutput)
+                    run.stdout.drain(handle, emitTo: onOutput)
                 }
                 run.errorPipe.fileHandleForReading.readabilityHandler = { handle in
-                    run.stderr.append(handle.availableData, emitTo: onOutput)
+                    run.stderr.drain(handle, emitTo: onOutput)
                 }
                 run.process.terminationHandler = { process in
                     run.finish(onOutput: onOutput)
@@ -155,8 +155,8 @@ private final class ProcessRun: @unchecked Sendable {
 
     func finish(onOutput: (@Sendable (String) -> Void)?) {
         detachHandlers()
-        stdout.append(outputPipe.fileHandleForReading.availableData, emitTo: onOutput)
-        stderr.append(errorPipe.fileHandleForReading.availableData, emitTo: onOutput)
+        stdout.drain(outputPipe.fileHandleForReading, emitTo: onOutput)
+        stderr.drain(errorPipe.fileHandleForReading, emitTo: onOutput)
         stdout.flush(emitTo: onOutput)
         stderr.flush(emitTo: onOutput)
     }
@@ -170,7 +170,9 @@ private final class ProcessRun: @unchecked Sendable {
 private final class LineBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var accumulated = ""
-    private var pending = ""
+    /// Octets reçus après le dernier saut de ligne : une ligne inachevée, et
+    /// peut-être un caractère coupé en deux par la lecture.
+    private var undecoded = Data()
 
     /// Plafond de ce qu'on retient. Un `brew install` produit plusieurs Mo que
     /// personne ne relira, et l'appelant n'exploite `text` que pour analyser
@@ -185,17 +187,57 @@ private final class LineBuffer: @unchecked Sendable {
         return accumulated
     }
 
-    func append(_ data: Data, emitTo onOutput: (@Sendable (String) -> Void)?) {
-        guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-
+    /// Lit tout ce que le tuyau contient, sans jamais attendre.
+    ///
+    /// Deux pièges que l'ancienne lecture par `availableData` cumulait :
+    /// - une seule lecture rend au plus un tampon de tuyau (64 Ko). À la fin
+    ///   du processus, le reste était abandonné — et `docker ps` sur une
+    ///   trentaine de conteneurs dépasse cette taille, d'où des conteneurs
+    ///   qui disparaissaient de la liste ;
+    /// - la fin du processus et la lecture arrivent sur deux fils : lire sous
+    ///   verrou garantit qu'un morceau n'est pas rangé après que le résultat
+    ///   a été rendu.
+    ///
+    /// La lecture est non bloquante parce qu'un petit-fils du processus peut
+    /// garder le tuyau ouvert (colima laisse des démons derrière lui) : on
+    /// prend ce qui est là, on n'attend pas une fin de fichier qui ne
+    /// viendrait pas.
+    func drain(_ handle: FileHandle, emitTo onOutput: (@Sendable (String) -> Void)?) {
         lock.lock()
-        accumulated += chunk
-        trimAccumulatedIfNeeded()
-        pending += chunk
+
+        let descriptor = handle.fileDescriptor
+        let flags = fcntl(descriptor, F_GETFL)
+        if flags >= 0, flags & O_NONBLOCK == 0 {
+            _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count > 0 {
+                undecoded.append(buffer, count: count)
+            } else if count < 0, errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+
+        // On ne décode que des lignes entières : un caractère coupé entre
+        // deux lectures reste en attente au lieu de faire échouer le morceau.
         var lines: [String] = []
-        while let newline = pending.firstIndex(of: "\n") {
-            lines.append(String(pending[pending.startIndex..<newline]))
-            pending = String(pending[pending.index(after: newline)...])
+        if let lastNewline = undecoded.lastIndex(of: 0x0A) {
+            let complete = undecoded[undecoded.startIndex...lastNewline]
+            let chunk = String(decoding: complete, as: UTF8.self)
+            undecoded = Data(undecoded[undecoded.index(after: lastNewline)...])
+
+            accumulated += chunk
+            trimAccumulatedIfNeeded()
+            if onOutput != nil {
+                lines = chunk.split(separator: "\n", omittingEmptySubsequences: false)
+                    .dropLast()
+                    .map(String.init)
+            }
         }
         lock.unlock()
 
@@ -227,10 +269,12 @@ private final class LineBuffer: @unchecked Sendable {
         }
     }
 
+    /// La dernière ligne, quand le processus finit sans saut de ligne.
     func flush(emitTo onOutput: (@Sendable (String) -> Void)?) {
         lock.lock()
-        let remainder = pending
-        pending = ""
+        let remainder = String(decoding: undecoded, as: UTF8.self)
+        undecoded = Data()
+        accumulated += remainder
         lock.unlock()
 
         guard let onOutput, !remainder.isEmpty else { return }
