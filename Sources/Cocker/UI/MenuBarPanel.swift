@@ -779,7 +779,12 @@ private struct ContainerRow: View {
             }
         }
 
-        Divider()
+        // Un séparateur en tête de menu ne sépare rien.
+        if !routes.isEmpty
+            || (container.state.isRunning && container.ports.contains(where: \.isWebLikely))
+        {
+            Divider()
+        }
 
         Button("Open a shell") { state.openShell(in: container) }
             .disabled(!container.state.isRunning)

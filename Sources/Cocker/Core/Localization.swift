@@ -26,7 +26,11 @@ func localized(_ key: String, _ locale: Locale) -> String {
         let bundle = LocalizationBundles.shared.bundle(for: code)
     else { return fallback }
 
-    return bundle.localizedString(forKey: key, value: fallback, table: nil)
+    // La valeur de repli est la clé, pas `fallback` : celui-ci vient de la
+    // langue du système. Sur un Mac en français réglé sur l'anglais, une clé
+    // absente de `en.lproj` — elles le sont toutes, l'anglais *est* la clé —
+    // ressortait en français.
+    return bundle.localizedString(forKey: key, value: key, table: nil)
 }
 
 /// Cache des bundles `.lproj`.
