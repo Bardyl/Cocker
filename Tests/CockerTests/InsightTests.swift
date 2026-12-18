@@ -20,14 +20,19 @@ struct StatsParsingTests {
     @Test("Le cache de fichiers est retranché de la mémoire, comme le fait docker")
     func subtractsFileCache() {
         let sample = Docker.parseStats(from: line).first
-        #expect(sample?.memoryBytes == 991_232 - 69_632)
+        // Typé à la main : le Swift de la CI compare sinon un `Int64?` à une
+        // soustraction de littéraux et déclare 921600 différent de 921600.
+        let expected: Int64 = 921_600
+        #expect(sample?.memoryBytes == expected)
     }
 
     @Test("Le trafic additionne toutes les interfaces, dans les deux sens")
     func sumsNetworkInterfaces() {
         let sample = Docker.parseStats(from: line).first
-        #expect(sample?.networkBytes == 1_434 + 126 + 1_486 + 126)
-        #expect(sample?.cpuNanoseconds == 162_844_000)
+        let traffic: UInt64 = 3_172
+        let cpu: UInt64 = 162_844_000
+        #expect(sample?.networkBytes == traffic)
+        #expect(sample?.cpuNanoseconds == cpu)
     }
 
     @Test("Un conteneur disparu entre-temps ne fait pas échouer le relevé")
