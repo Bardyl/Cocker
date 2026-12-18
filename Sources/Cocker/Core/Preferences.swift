@@ -23,6 +23,10 @@ final class Preferences {
         static let showStoppedContainers = "ui.showStoppedContainers"
         static let checksForUpdates = "updates.enabled"
         static let language = "ui.language"
+        static let idleSleepMode = "sleep.mode"
+        static let idleSleepHours = "sleep.hours"
+        static let sleepExempt = "sleep.exemptProjects"
+        static let slept = "sleep.sleptProjects"
     }
 
     private let defaults: UserDefaults
@@ -84,6 +88,26 @@ final class Preferences {
         }
     }
 
+    /// Que faire d'un projet qui tourne sans que personne ne s'en serve.
+    var idleSleepMode: IdleSleepMode {
+        didSet { defaults.set(idleSleepMode.rawValue, forKey: Key.idleSleepMode) }
+    }
+
+    /// Au bout de combien d'heures sans trafic un projet est dit inactif.
+    var idleSleepHours: Int {
+        didSet { defaults.set(idleSleepHours, forKey: Key.idleSleepHours) }
+    }
+
+    /// Projets à ne jamais endormir, au choix de l'utilisateur.
+    var sleepExemptProjects: Set<String> {
+        didSet { defaults.set(sleepExemptProjects.sorted(), forKey: Key.sleepExempt) }
+    }
+
+    /// Projets que Cocker a endormis lui-même, pour pouvoir le dire.
+    var sleptProjects: Set<String> {
+        didSet { defaults.set(sleptProjects.sorted(), forKey: Key.slept) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -108,6 +132,11 @@ final class Preferences {
         self.checksForUpdates = defaults.object(forKey: Key.checksForUpdates) as? Bool ?? true
         self.language =
             AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .system
+        self.idleSleepMode =
+            IdleSleepMode(rawValue: defaults.string(forKey: Key.idleSleepMode) ?? "") ?? .suggest
+        self.idleSleepHours = defaults.object(forKey: Key.idleSleepHours) as? Int ?? 4
+        self.sleepExemptProjects = Set(defaults.stringArray(forKey: Key.sleepExempt) ?? [])
+        self.sleptProjects = Set(defaults.stringArray(forKey: Key.slept) ?? [])
     }
 
     /// Aligne les préférences sur ce que la VM utilise déjà, pour ne pas
@@ -171,4 +200,23 @@ final class Preferences {
     static let minimumDiskGiB = 20
     private static let reservedMemoryGiB: Double = 4
     private static let reservedDiskGiB = 20
+}
+
+/// Sort réservé aux projets inactifs.
+///
+/// Le défaut est de les signaler sans y toucher : la détection repose sur le
+/// trafic réseau, et un faux positif qui coupe un travail en cours coûte bien
+/// plus cher qu'un projet oublié qui tourne une heure de trop.
+enum IdleSleepMode: String, CaseIterable, Identifiable, Sendable {
+    case off, suggest, automatic
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: "Leave them alone"
+        case .suggest: "Point them out"
+        case .automatic: "Put them to sleep"
+        }
+    }
 }

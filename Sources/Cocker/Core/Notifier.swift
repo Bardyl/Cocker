@@ -3,10 +3,10 @@ import UserNotifications
 
 /// Notifications système.
 ///
-/// Une seule à ce jour : la VM s'est arrêtée sans que Cocker l'ait demandé.
-/// Le panneau le montre aussi, mais personne ne l'ouvre pour vérifier que
-/// Docker tourne encore — on s'en aperçoit d'habitude au premier `docker`
-/// qui échoue.
+/// Deux cas : la VM s'est arrêtée sans que Cocker l'ait demandé, et Cocker a
+/// endormi un projet inactif. Le panneau montre les deux, mais personne ne
+/// l'ouvre pour vérifier que Docker tourne encore — on s'en aperçoit
+/// d'habitude au premier `docker` qui échoue.
 enum Notifier {
 
     /// `UNUserNotificationCenter` plante hors d'un bundle `.app` (`swift run`,
@@ -17,7 +17,9 @@ enum Notifier {
 
     /// L'autorisation est demandée au premier besoin, pas au lancement :
     /// une demande sans contexte est refusée par réflexe.
-    static func post(title: String, body: String) async {
+    static func post(
+        title: String, body: String, identifier: String = "cocker.vm.stopped"
+    ) async {
         guard isAvailable else { return }
         let center = UNUserNotificationCenter.current()
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
@@ -30,7 +32,7 @@ enum Notifier {
         content.sound = .default
 
         let request = UNNotificationRequest(
-            identifier: "cocker.vm.stopped",
+            identifier: identifier,
             content: content,
             trigger: nil
         )

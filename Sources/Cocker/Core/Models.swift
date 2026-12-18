@@ -179,6 +179,14 @@ struct Container: Identifiable, Hashable, Sendable {
     /// Service Compose au sein du projet.
     var service: String?
 
+    /// docker glisse l'état du healthcheck dans sa phrase de statut :
+    /// « Up 5 minutes (unhealthy) ».
+    var isUnhealthy: Bool { state == .running && status.contains("(unhealthy)") }
+
+    /// Publie le port 80 ou 443 : c'est un reverse proxy, dont d'autres
+    /// projets dépendent sans que rien ne le dise.
+    var isLikelyProxy: Bool { ports.contains { $0.hostPort == 80 || $0.hostPort == 443 } }
+
     /// Nom court : dans un projet Compose, le nom du service suffit.
     var displayName: String {
         if let service, !service.isEmpty { return service }

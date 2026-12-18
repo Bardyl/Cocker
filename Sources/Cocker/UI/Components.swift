@@ -20,51 +20,45 @@ struct StatusDot: View {
     }
 }
 
-/// Étiquette compacte « pastille + texte » utilisée dans les en-têtes.
-struct StatusPill: View {
-    /// Clé de traduction, pas du texte fini.
-    var text: String
-    var color: Color
-    var isPulsing: Bool = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            StatusDot(color: color, isPulsing: isPulsing)
-            Text(key: text)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(color.opacity(0.12), in: Capsule())
-    }
-}
-
-/// Une mesure : valeur en gras, unité et libellé discrets.
-struct MetricTile: View {
-    var value: String
-    var unit: LocalizedStringKey?
+/// Une jauge d'occupation : libellé, barre fine, « utilisé / alloué ».
+///
+/// Mémoire et disque sont des ratios : une barre les rend lisibles d'un coup
+/// d'œil, là où deux nombres côte à côte demandent un calcul.
+struct UsageGauge: View {
     var label: LocalizedStringKey
-    var systemImage: String
+    /// Part occupée, entre 0 et 1. `nil` tant que la mesure n'est pas connue.
+    var fraction: Double?
+    /// Texte déjà composé et traduit par l'appelant.
+    var detail: String
+
+    /// La barre reste neutre tant qu'il y a de la marge : la couleur est
+    /// réservée au moment où il faut agir.
+    private var isTight: Bool { (fraction ?? 0) >= 0.9 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Label(label, systemImage: systemImage)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .labelStyle(.titleAndIcon)
+        GridRow {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.leading)
 
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(.body, design: .rounded).weight(.semibold))
-                if let unit {
-                    Text(unit)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.1))
+                    if let fraction {
+                        Capsule()
+                            .fill(isTight ? Color.orange : Color.primary.opacity(0.55))
+                            .frame(width: max(6, proxy.size.width * min(max(fraction, 0), 1)))
+                    }
                 }
             }
+            .frame(height: 6)
+
+            Text(detail)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.system(size: 11))
     }
 }
 

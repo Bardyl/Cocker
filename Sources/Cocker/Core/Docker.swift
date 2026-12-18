@@ -130,32 +130,64 @@ enum Docker {
         return combined
     }
 
-    // MARK: - Mémoire
+    // MARK: - Consommation
 
-    /// Mémoire réellement occupée par les conteneurs, en octets.
+    /// Relevé des compteurs de chaque conteneur, par l'API du démon.
     ///
-    /// Il n'existe pas de lecture simple de la RAM consommée par la VM
-    /// elle-même ; la somme des conteneurs est la mesure qui a du sens pour
-    /// l'utilisateur, et c'est celle qui bouge quand il lance une pile.
-    static func memoryUsage() async throws -> Int64 {
-        let docker = try binary()
+    /// `docker stats` aurait suffi pour l'affichage, mais il arrondit à trois
+    /// chiffres (« 1.23GB ») : impossible d'y lire quelques kilo-octets de
+    /// trafic, et c'est justement ce qui distingue un projet utilisé d'un
+    /// projet oublié. L'API donne les cumuls exacts, et répond en 0,04 s là où
+    /// `docker stats` en met 1,6 à échantillonner.
+    static func stats(for ids: [String]) async throws -> [StatsSample] {
+        guard !ids.isEmpty else { return [] }
+        let socket = Colima.dockerSocketPath()
+        let urls = ids.map { "http://docker/containers/\($0)/stats?stream=false&one-shot=true" }
         let result = try await Shell.run(
-            docker,
-            ["stats", "--no-stream", "--format", "{{json .}}"],
-            environment: environment()
+            "/usr/bin/curl",
+            ["--silent", "--max-time", "10", "--unix-socket", socket, "--write-out", "\n"] + urls
         )
         guard result.isSuccess else {
             throw Shell.Failure(command: "docker stats", message: result.failureMessage)
         }
-        return parseMemoryUsage(from: result.stdout)
+        return parseStats(from: result.stdout)
+    }
+
+    /// Séparé de l'appel pour être testable. Une réponse d'erreur (conteneur
+    /// disparu entre-temps) n'a pas d'`id` : elle est ignorée.
+    static func parseStats(from output: String) -> [StatsSample] {
+        output
+            .split(separator: "\n")
+            .compactMap { RawStats.decode(String($0))?.asSample() }
+    }
+
+    // MARK: - Détail
+
+    /// `docker inspect` de plusieurs conteneurs d'un coup, indexé par id.
+    static func details(for ids: [String]) async throws -> [String: ContainerDetails] {
+        guard !ids.isEmpty else { return [:] }
+        let docker = try binary()
+        let result = try await Shell.run(
+            docker,
+            ["inspect", "--format", "{{json .}}"] + ids,
+            environment: environment()
+        )
+        // Un id disparu entre-temps fait échouer la commande sans empêcher
+        // les autres de sortir : on prend ce qui est lisible.
+        guard result.isSuccess || !result.stdout.isEmpty else {
+            throw Shell.Failure(command: "docker inspect", message: result.failureMessage)
+        }
+        return parseDetails(from: result.stdout)
     }
 
     /// Séparé de l'appel au CLI pour être testable.
-    static func parseMemoryUsage(from output: String) -> Int64 {
-        output
-            .split(separator: "\n")
-            .compactMap { RawStats.decode(String($0))?.usedBytes }
-            .reduce(0, +)
+    static func parseDetails(from output: String) -> [String: ContainerDetails] {
+        var details: [String: ContainerDetails] = [:]
+        for line in output.split(separator: "\n") {
+            guard let raw = RawInspect.decode(String(line)), let id = raw.id else { continue }
+            details[id] = raw.asDetails()
+        }
+        return details
     }
 
     // MARK: - Disque
@@ -295,12 +327,41 @@ private struct RawContainer: Decodable {
     }
 }
 
-/// La ligne JSON produite par `docker stats --format '{{json .}}'`.
+/// La réponse de `GET /containers/<id>/stats?one-shot=true`.
 private struct RawStats: Decodable {
-    var memUsage: String?
+    struct CPU: Decodable {
+        struct Usage: Decodable {
+            var total: UInt64?
+            enum CodingKeys: String, CodingKey { case total = "total_usage" }
+        }
+        var usage: Usage?
+        enum CodingKeys: String, CodingKey { case usage = "cpu_usage" }
+    }
+
+    struct Memory: Decodable {
+        var usage: Int64?
+        var stats: [String: Int64]?
+    }
+
+    struct Network: Decodable {
+        var received: UInt64?
+        var sent: UInt64?
+        enum CodingKeys: String, CodingKey {
+            case received = "rx_bytes"
+            case sent = "tx_bytes"
+        }
+    }
+
+    var id: String?
+    var cpu: CPU?
+    var memory: Memory?
+    var networks: [String: Network]?
 
     enum CodingKeys: String, CodingKey {
-        case memUsage = "MemUsage"
+        case id
+        case cpu = "cpu_stats"
+        case memory = "memory_stats"
+        case networks
     }
 
     static func decode(_ line: String) -> RawStats? {
@@ -309,10 +370,101 @@ private struct RawStats: Decodable {
         return try? JSONDecoder().decode(RawStats.self, from: data)
     }
 
-    /// docker écrit « 12.5MiB / 11.62GiB » : la part utilisée est avant la barre.
-    var usedBytes: Int64? {
-        guard let memUsage, let used = memUsage.split(separator: "/").first else { return nil }
-        return ByteSize.parse(String(used))
+    func asSample() -> StatsSample? {
+        guard let id, !id.isEmpty else { return nil }
+
+        // Le cache de fichiers compte dans `usage` mais se libère à la
+        // demande : le CLI docker le retranche, on fait pareil. La clé change
+        // de nom entre cgroup v2 et v1.
+        let cache = memory?.stats?["inactive_file"] ?? memory?.stats?["total_inactive_file"] ?? 0
+        let used = max(0, (memory?.usage ?? 0) - cache)
+
+        let traffic = (networks ?? [:]).values.reduce(UInt64(0)) {
+            $0 + ($1.received ?? 0) + ($1.sent ?? 0)
+        }
+
+        return StatsSample(
+            id: id,
+            cpuNanoseconds: cpu?.usage?.total ?? 0,
+            memoryBytes: used,
+            networkBytes: traffic
+        )
+    }
+}
+
+/// Un objet de `docker inspect --format '{{json .}}'`.
+private struct RawInspect: Decodable {
+    struct State: Decodable {
+        struct Health: Decodable {
+            struct Entry: Decodable {
+                var output: String?
+                enum CodingKeys: String, CodingKey { case output = "Output" }
+            }
+            var status: String?
+            var log: [Entry]?
+            enum CodingKeys: String, CodingKey {
+                case status = "Status"
+                case log = "Log"
+            }
+        }
+
+        var exitCode: Int?
+        var oomKilled: Bool?
+        var error: String?
+        var health: Health?
+
+        enum CodingKeys: String, CodingKey {
+            case exitCode = "ExitCode"
+            case oomKilled = "OOMKilled"
+            case error = "Error"
+            case health = "Health"
+        }
+    }
+
+    struct Config: Decodable {
+        var env: [String]?
+        var labels: [String: String]?
+        enum CodingKeys: String, CodingKey {
+            case env = "Env"
+            case labels = "Labels"
+        }
+    }
+
+    var id: String?
+    var restartCount: Int?
+    var state: State?
+    var config: Config?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id"
+        case restartCount = "RestartCount"
+        case state = "State"
+        case config = "Config"
+    }
+
+    static func decode(_ line: String) -> RawInspect? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(RawInspect.self, from: data)
+    }
+
+    func asDetails() -> ContainerDetails {
+        var env: [String: String] = [:]
+        for pair in config?.env ?? [] {
+            guard let separator = pair.firstIndex(of: "=") else { continue }
+            env[String(pair[..<separator])] = String(pair[pair.index(after: separator)...])
+        }
+
+        return ContainerDetails(
+            exitCode: state?.exitCode ?? 0,
+            oomKilled: state?.oomKilled ?? false,
+            error: state?.error ?? "",
+            restartCount: restartCount ?? 0,
+            health: state?.health?.status,
+            healthOutput: state?.health?.log?.last?.output,
+            env: env,
+            labels: config?.labels ?? [:]
+        )
     }
 }
 
@@ -355,6 +507,20 @@ enum ByteSize {
             default: 1
             }
         return Int64(value * multiplier)
+    }
+
+    /// « 412 Mio », « 1,6 Gio » : assez court pour une colonne, et dans les
+    /// mêmes unités binaires que les jauges du panneau.
+    static func compact(_ bytes: Int64, locale: Locale) -> String {
+        let mebibytes = Double(bytes) / 1_048_576
+        if mebibytes < 1_000 {
+            let value = max(1, mebibytes.rounded())
+            return
+                "\(value.formatted(.number.precision(.fractionLength(0)).locale(locale))) \(localized("MiB", locale))"
+        }
+        let value = mebibytes / 1_024
+        return
+            "\(value.formatted(.number.precision(.fractionLength(1)).locale(locale))) \(localized("GiB", locale))"
     }
 
     static func format(_ bytes: Int64) -> String {

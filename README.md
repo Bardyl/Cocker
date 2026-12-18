@@ -28,6 +28,16 @@ It lives in the menu bar and nowhere else. There is no Dock icon.
   not look. No terminal output — just what is happening and what to do next.
 - **Containers by project.** Grouped by Compose project, collapsible, controllable
   one by one or a whole stack at a time. Published ports are clickable.
+- **Who uses what.** Memory per container and per project, CPU when it actually
+  works, read from the engine API rather than the rounded `docker stats` output.
+- **Why it stopped.** Out of memory, killed, port already taken, restart loop,
+  failing health check: a sentence and the container's last lines, not an exit code.
+- **Names, not ports.** Hostnames declared for Traefik, Caddy or nginx-proxy are
+  shown and clickable. Cocker reads them; it does not run a proxy of its own.
+- **Idle projects.** A project nothing talks to over the network is pointed out
+  after a few hours — or put to sleep, if you ask for it.
+- **Everyday shortcuts** on right-click: a shell in the container, the project
+  folder in Finder or a terminal, a database connection URL, restart a whole stack.
 - **Logs** in their own window, with an optional follow mode.
 - **Resources.** CPU, memory and disk allocated to the VM, changed from Settings.
   Cocker reads what the VM actually runs with and never overrides it on start.

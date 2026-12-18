@@ -73,11 +73,10 @@
 "Cocker is busy" = "Cocker s'active";
 
 /* --- Panneau --- */
-"Processor" = "Processeur";
 "Memory" = "Mémoire";
 "Disk" = "Disque";
-"cores" = "cœurs";
 "GiB" = "Gio";
+"MiB" = "Mio";
 "GiB allocated" = "Gio alloués";
 "Back to the basket" = "Au panier";
 "Wake Cocker up" = "Réveiller Cocker";
@@ -214,7 +213,6 @@
 "Cocker Setup" = "Dressage de Cocker";
 "Logs" = "Logs";
 "He's already up, carry on" = "Il est déjà debout, on continue";
-"of %lld GiB" = "sur %lld Gio";
 
 /* --- Réglages avancés de la VM --- */
 "Advanced" = "Avancé";
@@ -255,3 +253,51 @@
 "Links left in /usr/local/bin take precedence over the Homebrew commands, and stop working once Docker Desktop is removed. Removing them needs your administrator password." = "Des liens restés dans /usr/local/bin passent devant les commandes de Homebrew, et cessent de marcher une fois Docker Desktop supprimé. Les retirer demande ton mot de passe administrateur.";
 "/var/run/docker.sock does not point to colima" = "/var/run/docker.sock ne pointe pas vers colima";
 "Some tools only look there (Testcontainers, some IDEs). Pointing it to colima needs your administrator password, and macOS may clear it at restart." = "Certains outils ne regardent que là (Testcontainers, certains IDE). Le faire pointer vers colima demande ton mot de passe administrateur, et macOS peut l'effacer au redémarrage.";
+
+/* Consommation, accès et gestes du quotidien */
+"Open %@" = "Ouvrir %@";
+"Open localhost:%@" = "Ouvrir localhost:%@";
+"Open a shell" = "Ouvrir un shell";
+"Copy connection URL" = "Copier l'URL de connexion";
+"Copy name" = "Copier le nom";
+"Restart the project" = "Redémarrer le projet";
+"Show in Finder" = "Afficher dans le Finder";
+"Open in Terminal" = "Ouvrir dans le Terminal";
+
+/* Projets inactifs */
+"asleep" = "en veille";
+"idle for %lld h" = "inactif depuis %lld h";
+"Never put to sleep" = "Ne jamais mettre en veille";
+"Never put to sleep: it runs a reverse proxy" = "Jamais mis en veille : il porte un reverse proxy";
+"Sleep" = "Mise en veille";
+"Idle projects" = "Projets inactifs";
+"Idle after" = "Inactif après";
+"%lld h without traffic" = "%lld h sans trafic";
+"Leave them alone" = "Ne rien faire";
+"Point them out" = "Les signaler";
+"Put them to sleep" = "Les mettre en veille";
+"A project counts as idle when nothing talks to it over the network. Projects that run a reverse proxy are never put to sleep, and you can protect any other with a right-click in the panel." = "Un projet est inactif quand plus rien ne lui parle sur le réseau. Ceux qui portent un reverse proxy ne sont jamais mis en veille, et un clic droit dans le panneau protège n'importe quel autre.";
+"%@ is asleep" = "%@ est en veille";
+"No traffic for %lld hours, so Cocker stopped it. Wake it up from the panel." = "Aucun trafic depuis %lld heures : Cocker l'a arrêté. Réveille-le depuis le panneau.";
+
+/* Diagnostic d'un conteneur */
+"restart loop" = "redémarre en boucle";
+"unhealthy" = "en mauvaise santé";
+"port already in use" = "port déjà pris";
+"could not start" = "n'a pas pu démarrer";
+"out of memory" = "mémoire insuffisante";
+"killed" = "tué";
+"crashed" = "planté";
+"command not found" = "commande introuvable";
+"stopped on an error" = "arrêté sur une erreur";
+"It crashes right after starting and Docker keeps restarting it (%@ times so far). Its last lines usually say why." = "Il plante juste après son démarrage et Docker le relance sans fin (%@ fois jusqu'ici). Ses dernières lignes disent en général pourquoi.";
+"It runs, but its health check keeps failing. The last check said:" = "Il tourne, mais son contrôle de santé échoue à chaque fois. Le dernier a répondu :";
+"Another program already listens on a port this container publishes. Docker said:" = "Un autre programme écoute déjà sur un port que ce conteneur publie. Docker a répondu :";
+"Docker could not start it. It said:" = "Docker n'a pas pu le démarrer. Il a répondu :";
+"It was killed for using too much memory: either it hit its own limit, or the VM (%@ GiB) ran out. Give the VM more memory in Settings, or stop a project you are not using." = "Il a été tué pour avoir pris trop de mémoire : soit il a atteint sa propre limite, soit la VM (%@ Gio) était à court. Donne plus de mémoire à la VM dans les Réglages, ou arrête un projet dont tu ne te sers pas.";
+"Something killed it outright (code 137). Docker did not flag a memory problem, so it was most likely a `docker kill`, or a stop it did not answer in time." = "Quelque chose l'a tué net (code 137). Docker ne signale pas de problème de mémoire : c'est sans doute un `docker kill`, ou un arrêt auquel il n'a pas répondu à temps.";
+"The program inside crashed (segmentation fault, code 139). With an x86 image on Apple silicon, enabling Rosetta in Settings often fixes it." = "Le programme a planté (erreur de segmentation, code 139). Avec une image x86 sur puce Apple, activer Rosetta dans les Réglages suffit souvent.";
+"The command it is supposed to run does not exist or cannot be executed (code %@). Check `command` and `entrypoint` in the Compose file." = "La commande qu'il doit lancer n'existe pas ou n'est pas exécutable (code %@). Vérifie `command` et `entrypoint` dans le fichier Compose.";
+"It stopped by itself with an error (code %@) while the rest of the project runs. Its last lines:" = "Il s'est arrêté tout seul sur une erreur (code %@) alors que le reste du projet tourne. Ses dernières lignes :";
+"interrupted" = "interrompu";
+"It ended with code 255 and was not started again with the rest of the project. That is usually Docker itself stopping under it (VM shut down, Mac asleep) rather than a crash. Its last lines:" = "Il s'est terminé avec le code 255 et n'a pas été relancé avec le reste du projet. C'est en général Docker lui-même qui s'est arrêté sous lui (VM éteinte, Mac en veille) plutôt qu'un plantage. Ses dernières lignes :";

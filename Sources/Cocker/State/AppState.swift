@@ -17,6 +17,10 @@ final class AppState {
     private(set) var diskUsage: DiskUsage?
     /// Mémoire occupée par les conteneurs. `nil` tant qu'on ne l'a pas lue.
     private(set) var memoryUsedBytes: Int64?
+    /// Consommation de chaque conteneur en marche, par id.
+    private(set) var stats: [String: ContainerStats] = [:]
+    /// Ce que `docker inspect` sait de chaque conteneur, par id.
+    private(set) var details: [String: ContainerDetails] = [:]
 
     /// Opération longue en cours (démarrage, installation…). Non nil = l'UI
     /// verrouille les boutons qui pourraient entrer en conflit.
@@ -87,6 +91,70 @@ final class AppState {
         allContainers.filter { $0.state.isRunning }.count
     }
 
+    // MARK: - Ce qu'on sait des conteneurs
+
+    /// Mémoire et processeur d'un projet : la somme de ses conteneurs.
+    func usage(of group: ContainerGroup) -> ContainerStats? {
+        let known = group.containers.compactMap { stats[$0.id] }
+        guard !known.isEmpty else { return nil }
+        let cpu = known.compactMap(\.cpuPercent)
+        return ContainerStats(
+            memoryBytes: known.reduce(0) { $0 + $1.memoryBytes },
+            cpuPercent: cpu.isEmpty ? nil : cpu.reduce(0, +)
+        )
+    }
+
+    func diagnosis(for container: Container, isInRunningGroup: Bool) -> Diagnosis? {
+        Diagnosis.diagnose(
+            container,
+            details: details[container.id],
+            isInRunningGroup: isInRunningGroup,
+            vmMemoryGiB: vm.resources.memoryGiB
+        )
+    }
+
+    func routes(for container: Container) -> [Route] {
+        guard container.state.isRunning else { return [] }
+        return details[container.id]?.routes ?? []
+    }
+
+    func databaseLink(for container: Container) -> String? {
+        guard container.state.isRunning, let env = details[container.id]?.env else { return nil }
+        return DatabaseLink.url(for: container, env: env)
+    }
+
+    /// Dossier du `compose.yaml` d'un projet, s'il existe encore sur le disque.
+    func directory(of group: ContainerGroup) -> String? {
+        group.containers
+            .compactMap { details[$0.id]?.workingDirectory }
+            .first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    // MARK: - Projets inactifs
+
+    /// Un projet qu'on n'endort jamais : l'utilisateur l'a dit, ou il porte
+    /// un reverse proxy dont les autres dépendent.
+    func isExemptFromSleep(_ group: ContainerGroup) -> Bool {
+        group.isLoose
+            || preferences.sleepExemptProjects.contains(group.name)
+            || group.containers.contains(where: \.isLikelyProxy)
+    }
+
+    /// Depuis combien de temps ce projet tourne pour rien — `nil` tant que le
+    /// seuil choisi n'est pas atteint.
+    func idleDuration(of group: ContainerGroup) -> TimeInterval? {
+        guard preferences.idleSleepMode != .off, group.isRunning, !isExemptFromSleep(group),
+            let idle = usageHistory.idleDuration(of: group.name, at: Date()),
+            idle >= TimeInterval(preferences.idleSleepHours) * 3_600
+        else { return nil }
+        return idle
+    }
+
+    /// Cocker l'a-t-il endormi lui-même ?
+    func isAsleep(_ group: ContainerGroup) -> Bool {
+        !group.isRunning && preferences.sleptProjects.contains(group.name)
+    }
+
     /// Les réglages diffèrent-ils de ce que la VM applique réellement ?
     var hasPendingResourceChange: Bool {
         guard vm.state.exists else { return false }
@@ -111,6 +179,11 @@ final class AppState {
     // MARK: - Cycle de vie
 
     private var pollingTask: Task<Void, Never>?
+
+    @ObservationIgnored private var usageHistory = UsageHistory()
+    @ObservationIgnored private var lastStatsDate: Date?
+    /// Empreinte de la liste pour laquelle `details` a été lu.
+    @ObservationIgnored private var detailsSignature = ""
 
     init(preferences: Preferences = Preferences()) {
         self.preferences = preferences
@@ -262,7 +335,7 @@ final class AppState {
             if !vm.state.isBusy {
                 groups = []
                 diskUsage = nil
-                memoryUsedBytes = nil
+                forgetInsight()
             }
             // Une erreur docker n'a plus de sens sans démon en face : la
             // laisser affichée ferait passer un arrêt volontaire pour une panne.
@@ -292,24 +365,119 @@ final class AppState {
             lastError = isTransient ? nil : error.localizedDescription
         }
 
+        await refreshDetailsIfNeeded()
+
         // Le calcul d'espace disque est lent : seulement quand on regarde.
         if isPanelVisible {
-            await refreshUsage()
+            diskUsage = try? await Docker.diskUsage()
         }
+        if isStale(lastStatsDate, statsInterval) {
+            await sampleStats()
+        }
+        forgetWokenProjects()
+        await sleepIdleProjects()
     }
 
     /// Occupation disque et mémoire, à la demande.
     ///
     /// L'onglet Entretien a besoin du disque et s'ouvre sans que le panneau le
-    /// soit ; les deux commandes coûtent 0,02 s, autant les lire ensemble.
+    /// soit.
     func refreshUsage() async {
         guard vm.state.isUsable else {
             diskUsage = nil
-            memoryUsedBytes = nil
+            forgetInsight()
             return
         }
         diskUsage = try? await Docker.diskUsage()
-        memoryUsedBytes = try? await Docker.memoryUsage()
+        await sampleStats()
+    }
+
+    /// Panneau ouvert, on regarde les chiffres bouger. Fermé, un relevé par
+    /// minute suffit à dater la dernière activité d'un projet — et il ne sert
+    /// à rien si l'utilisateur a renoncé à la mise en veille.
+    private var statsInterval: TimeInterval {
+        if isPanelVisible { return 5 }
+        return preferences.idleSleepMode == .off ? .infinity : 60
+    }
+
+    private func sampleStats() async {
+        let running = allContainers.filter { $0.state.isRunning }
+        guard let samples = try? await Docker.stats(for: running.map(\.id)) else { return }
+
+        var projects: [String: String] = [:]
+        for container in running {
+            if let project = container.project, !project.isEmpty {
+                projects[container.id] = project
+            }
+        }
+
+        stats = usageHistory.ingest(samples, projects: projects, at: Date())
+        memoryUsedBytes = samples.reduce(0) { $0 + $1.memoryBytes }
+        lastStatsDate = Date()
+    }
+
+    /// `docker inspect` ne change que quand un conteneur change d'état : on
+    /// ne le relit qu'à ce moment-là.
+    private func refreshDetailsIfNeeded() async {
+        let all = allContainers
+        let signature =
+            all
+            .map { "\($0.id):\($0.state.rawValue):\($0.isUnhealthy)" }
+            .joined(separator: ",")
+        guard signature != detailsSignature else { return }
+
+        if let fresh = try? await Docker.details(for: all.map(\.id)) {
+            details = fresh
+            detailsSignature = signature
+        }
+    }
+
+    private func forgetInsight() {
+        memoryUsedBytes = nil
+        stats = [:]
+        details = [:]
+        detailsSignature = ""
+        lastStatsDate = nil
+        usageHistory.reset()
+    }
+
+    /// Un projet relancé — d'ici ou d'un terminal — ne dort plus.
+    private func forgetWokenProjects() {
+        let stillAsleep = preferences.sleptProjects.filter { name in
+            groups.contains { $0.name == name && !$0.isRunning }
+        }
+        if stillAsleep != preferences.sleptProjects { preferences.sleptProjects = stillAsleep }
+    }
+
+    /// Endort un projet inactif, si l'utilisateur l'a demandé.
+    ///
+    /// Un seul à la fois : `perform` rafraîchit en sortant, ce qui repasse
+    /// ici pour le suivant.
+    private func sleepIdleProjects() async {
+        guard preferences.idleSleepMode == .automatic, runningOperation == nil,
+            let group = groups.first(where: { idleDuration(of: $0) != nil })
+        else { return }
+
+        // Posé avant l'arrêt : s'il échoue, on ne réessaie pas en boucle.
+        usageHistory.touch(group.name, at: Date())
+        preferences.sleptProjects.insert(group.name)
+        appendLog("Putting \(group.name) to sleep: no traffic for \(preferences.idleSleepHours) h.")
+
+        let locale = preferences.language.locale
+        let hours = preferences.idleSleepHours
+        let name = group.name
+        Task {
+            await Notifier.post(
+                title: String(format: localized("%@ is asleep", locale), name),
+                body: String(
+                    format: localized(
+                        "No traffic for %lld hours, so Cocker stopped it. Wake it up from the panel.",
+                        locale),
+                    hours),
+                identifier: "cocker.sleep." + name
+            )
+        }
+        await perform(.stop, on: group)
     }
 
     /// Repère un arrêt que Cocker n'a pas provoqué.
@@ -532,6 +700,51 @@ final class AppState {
     func perform(_ action: Docker.Action, on group: ContainerGroup) async {
         await perform(Operation(action.label + " %@", group.displayName)) {
             try await Docker.perform(action, on: group)
+        }
+    }
+
+    /// Les dernières lignes écrites par un conteneur, pour un diagnostic.
+    func logTail(for container: Container, lines: Int = 6) async -> [String] {
+        guard let text = try? await Docker.logs(for: container.id, lines: lines * 3) else {
+            return []
+        }
+        return
+            text
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .suffix(lines)
+            .map { String($0) }
+    }
+
+    // MARK: - Gestes du quotidien
+
+    func openShell(in container: Container) {
+        do { try Terminal.openShell(in: container) } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func openTerminal(at directory: String) {
+        do { try Terminal.open(directory: directory) } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func revealInFinder(_ directory: String) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true))
+    }
+
+    func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func setExemptFromSleep(_ isExempt: Bool, for group: ContainerGroup) {
+        if isExempt {
+            preferences.sleepExemptProjects.insert(group.name)
+        } else {
+            preferences.sleepExemptProjects.remove(group.name)
         }
     }
 

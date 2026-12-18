@@ -202,6 +202,29 @@ private struct GeneralTab: View {
             }
 
             Section {
+                Picker("Idle projects", selection: $preferences.idleSleepMode) {
+                    ForEach(IdleSleepMode.allCases) { mode in
+                        Text(key: mode.label).tag(mode)
+                    }
+                }
+                if preferences.idleSleepMode != .off {
+                    Picker("Idle after", selection: $preferences.idleSleepHours) {
+                        ForEach([1, 2, 4, 8, 24], id: \.self) { hours in
+                            Text("\(hours) h without traffic").tag(hours)
+                        }
+                    }
+                }
+            } header: {
+                Text("Sleep")
+            } footer: {
+                Text(
+                    "A project counts as idle when nothing talks to it over the network. Projects that run a reverse proxy are never put to sleep, and you can protect any other with a right-click in the panel."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Section {
                 Picker("Language", selection: $preferences.language) {
                     ForEach(AppLanguage.allCases) { language in
                         Text(key: language.label).tag(language)
